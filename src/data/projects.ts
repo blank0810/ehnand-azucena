@@ -42,6 +42,7 @@ const RELATED_ARTICLES: Record<string, string[]> = {
     "self-host-trigger-dev-vs-cloud-cost",
     "deploy-stops-halfway-make-state-valid",
     "timeout-every-run-design-nobody-chose",
+    "unattended-upgrades-kernel-never-rebooted",
   ],
   repsshield: [
     "working-function-proves-only-paths-reached",

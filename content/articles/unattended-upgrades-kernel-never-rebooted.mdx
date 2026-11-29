@@ -1,0 +1,158 @@
+---
+title: "unattended-upgrades Installs the Kernel Fix, and Nothing Reboots Into It"
+seoTitle: "unattended-upgrades Never Reboots Into the Kernel Fix"
+date: 2026-11-29
+category: "SaaS, Cloud & Security"
+tags: [linux, security, systemd, defaults, automation]
+summary: "unattended-upgrades installs new kernels, but with Automatic-Reboot off by default nothing boots them. Four of five Ubuntu servers checked for a Critical kernel CVE ran older kernels than their disks held, one production server for 192 days. How to tell a patched server from a patched disk, and the guarded weekly reboot that replaced it."
+---
+
+On 30 and 31 October 2026 I checked five Ubuntu servers for [CVE-2026-98432](https://ubuntu.com/security/CVE-2026-98432), a use-after-free in the Linux kernel's IPv4 TCP handshake that Ubuntu rates Critical, at a CVSS score of 9.8, and describes as able to lead to remote code execution. The public remote code execution demonstrations, [as AWS describes them](https://aws.amazon.com/security/security-bulletins/2026-160-aws/), targeted hosts with a Multipath TCP listener.
+
+On the four servers old enough to have received a new kernel, unattended-upgrades was on and working. It ran daily and installed security updates, new kernels included. One production server was still running kernel `6.8.0-110`, which it had booted on 21 April. Its list of packages waiting for a reboot named every kernel build from `6.8.0-111` to `6.8.0-147`. None of them had ever run.
+
+**unattended-upgrades installs a new kernel, and by default nothing reboots into it. Only the running kernel answers "are we patched?", so give the reboot an owner: a window, a guard, and a check after the boot.**
+
+## Does unattended-upgrades reboot after a kernel update?
+
+No. By default it installs the new kernel, writes `/var/run/reboot-required`, and stops.
+
+The switch is `Unattended-Upgrade::Automatic-Reboot`, and [Ubuntu's server documentation](https://ubuntu.com/server/docs/how-to/software/automatic-updates/) is plain about it: if set to true, "the system will be rebooted without confirmation at the end of an upgrade run if a reboot was requested. The default value is `false`." On each of the older servers the daily run was on and the option was unset, which means false.
+
+So every server did exactly what it was configured to do. It downloaded each new kernel, put it on the disk, and kept running the old one.
+
+## How far behind were the running kernels?
+
+Each server ran the kernel of its last reboot, not of its last update. This is what each one was running when I checked:
+
+| Server | Ubuntu | Running kernel | Running since | Days at 30 Oct | Installed, never booted |
+|---|---|---|---|---|---|
+| SaaS production | 24.04 | `6.8.0-110` | 21 Apr 2026 | 192 | every build from `-111` to `-147` on the reboot list |
+| SaaS staging | 22.04 | `5.15.0-164` | 24 Mar 2026 | 220 | 13 kernels |
+| Reconciliation app | 24.04 | `6.8.0-142` | 8 Oct 2026, its go-live reboot | 22 | `-146` and `-147` |
+| Pricing service | 22.04 | `5.15.0-176` | 2 Jun 2026, its last boot | 150 | every build from `-179` to `-198`, plus `libc6` and `libssl3` |
+| New client server | 24.04 | `6.8.0-147` | built 22 Oct 2026 | 8 | none |
+
+They sat on two hosting providers and served four separate systems, and the pattern was the same on every one:
+
+- **The gap is set by the last reboot, not by the patch schedule.** Every older server patched daily. Its running kernel came from whatever had last restarted it for some other reason: a go-live, an unrelated restart, or nothing since April.
+- **A new server only looks patched because it is new.** The fifth server had no gap because it was eight days old. Nothing about its setup would stop it drifting from the next kernel onward.
+
+Installing is automatic and rebooting waits for a person, so the reboot never happened. It is the same shape as [a gate built for a person waiting forever where no person is](https://ehnand.com/articles/person-gates-hang-unattended-jobs).
+
+## How do you check whether the running kernel is patched?
+
+Read the running kernel and compare it with the fixed version on your distribution's security tracker. Nothing on the disk answers the question.
+
+```bash
+uname -r                          # the kernel that is running
+cat /proc/version_signature       # its full version, as the tracker lists it
+uptime -s                         # when it booted
+ls /boot/vmlinuz-*                # the kernels installed on disk
+cat /var/run/reboot-required.pkgs # what is waiting for a reboot
+```
+
+Three things on the disk looked like answers and were not:
+
+1. **Installed is not running.** The apt history, `dpkg -l` and `/var/run/reboot-required` all describe the disk. Only the running kernel, from `uname -r` or `/proc/version_signature`, describes the machine.
+2. **The newest kernel on the disk was not the fix.** `6.8.0-147` was the newest kernel on two of the servers and the running kernel on the fifth, and it was still affected. The fix shipped as `6.8.0-149.149` for 24.04 and `5.15.0-203.213` for 22.04, and neither had been released on 30 October. Rebooting that day would have cost an outage and fixed nothing.
+3. **Installable is not released.** On 9 November both fixed builds could already be installed from the `-updates` pocket, while Ubuntu's tracker still listed both releases as "Vulnerable, work in progress", and neither changelog named the CVE. That does not prove the fix was missing, because a fix can be listed under its upstream commit title, but nothing confirmed it either. I waited until the tracker said "Fixed in".
+
+Compare the full version: `uname -r` prints only the ABI number, `6.8.0-149-generic`, while the tracker lists `6.8.0-149.149`, which `/proc/version_signature` shows.
+
+## How do you mitigate CVE-2026-98432 until the fixed kernel ships?
+
+A firewall rule that drops incoming IPv4 TCP packets carrying IP header options, and a planned date for taking it out again.
+
+Ubuntu's CVE page gives the mitigation: drop incoming IPv4 TCP packets that carry IP header options, meaning a header longer than 20 bytes. Ordinary TCP options such as timestamps, window scaling and SACK are unaffected, and so are UDP and IPv6. Four of the five servers got the rule on 30 October.
+
+The SaaS servers already ran ufw and fail2ban, so the rule went into a table of its own, loaded at boot by a oneshot systemd unit:
+
+```text
+table ip cve_2026_98432 {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    ip hdrlength > 5 meta l4proto tcp counter drop
+  }
+}
+```
+
+A diff of the full ruleset before and after showed only the new table. **Do not persist a rule like this by enabling `nftables.service` on a server that runs ufw.** Ubuntu's default `/etc/nftables.conf` begins with `flush ruleset`, and the unit flushes the ruleset again when it stops, so starting or stopping it wipes the live ufw and fail2ban rules. Ubuntu's CVE page gives the same warning.
+
+The same page is clear about the rule's limits. It covers the host's own network namespace, so a container with its own namespace needs the rule inside it, and a local process can still set IP options. It reduces the risk. It does not replace the kernel.
+
+The rule is also a second debt. Each server has to remove it after it boots the fixed kernel, and at first that step was recorded in four separate notes, one per server. So the removal steps went next to the reboot steps, where whoever does the reboot will see them.
+
+## Should you turn on Automatic-Reboot on a production server?
+
+Only where a reboot at a fixed time can never land on work in progress, and everything comes back by itself. On the SaaS production server neither was true, so I built a guard instead.
+
+A common recommendation is to turn it on with a quiet reboot time, and on a stateless server with restart policies that is reasonable. Two things ruled it out here:
+
+| What a production reboot needs | `Automatic-Reboot` with a reboot time |
+|---|---|
+| Never reboot during a deploy, a migration or a backup | Schedules `shutdown -r` for the given time. When that time comes, nothing checks what is running |
+| Bring back everything that should be running | Nothing runs after the boot. A background worker and its monitor on this server were running but not enabled at boot, so any reboot would have stopped them until the next deploy |
+| Say when it did not happen | Nothing alerts on it. The optional mail report only tags its subject `[reboot required]` |
+
+Kernel live patching was the other option. It can defer the kernel reboot for some high and critical fixes, not replace it, and it does nothing for libraries: on 14 October the production server's reboot list already held `libc6` next to the kernels, and the pricing service had newer `libc6` and `libssl3` on disk. A long-running process keeps the library it started with until it restarts. Under its livepatch-aware reboot policy, [Livepatch can also delete `/var/run/reboot-required`](https://ubuntu.com/security/livepatch/docs/client/explanation/architecture/reboot-marker-suppression/) when it already covers the next kernel's fixes, which hides the pending reboot from every other tool that reads that file, including a timer like the one below.
+
+## What does a guarded weekly reboot look like?
+
+A timer that reboots only when Ubuntu asks for it, refuses while work is running, and checks the result after the boot.
+
+In outline, the Sunday script does this:
+
+```bash
+# Sunday 07:33 UTC, from a systemd timer
+[ -f /var/run/reboot-required ] || exit 0   # nothing waiting: most Sundays end here
+exec 9>/var/lib/deploy/lock
+flock -w 60 9 || retry_later "a deploy is running"
+nothing_else_running || retry_later "deploy, apt or backup running"
+drain_background_worker
+systemctl reboot
+```
+
+- **The window is chosen from the schedule, not picked as a round number.** 07:33 UTC comes after the scheduled tasks that start at 07:30, the last of which finished at 07:32:04 the Sunday before. The backup and the apt run use 06:00.
+- **A blocked reboot retries every 10 minutes for up to an hour**, then raises an alert and waits for the next Sunday. An urgent fix runs the same script by hand.
+- **A post-boot unit runs two minutes after the boot.** It confirms the new kernel, restarts the worker that is not enabled at boot once it has checked that no failed deploy is holding it back, checks the health endpoint, and alerts only if a step fails.
+- **The alert is on the outcome, not on the script.** The backup job checks the outcome each time it runs, and raises an alert when a reboot was needed and did not happen. Its first version counted Sundays from before the timer existed, so on production, which had needed a reboot for months, it would have posted "reboot overdue" every six hours. I caught that in review, and it now counts only Sundays after the timer was turned on.
+
+The tradeoff is that a kernel fix can wait up to a week for its Sunday. For this server that was acceptable, with the firewall rule covering the wait.
+
+The cost, measured: on the staging rehearsal on 11 November the database was down for about 20 seconds. Production's first reboot, attended, was on 17 November, after 210 days on one kernel. The worker drained in 2.7 seconds, the server booted about 4 seconds after the reboot command, outside health checks failed for about 13 seconds, and the worker was back two minutes later. The uptime monitor opened an incident from the failed checks and closed it on its own about four minutes later.
+
+## Why did the first automatic reboot never happen?
+
+Because the guard gave up on a lock it would have had a second later, seven times in a row. It failed safe, refusing to reboot rather than rebooting into a deploy, but it never did its job.
+
+On Sunday 15 November the staging timer fired at 07:33:00. Every attempt was refused with "a deploy is running", and at 08:33 the script gave up. No deploy had run.
+
+The script took the deploy lock with `flock -n`, which fails at once if anyone holds it. The deploy runner checks for new work every minute and holds that lock for 2 to 3 seconds each time, even with nothing to deploy. That morning systemd started the runner's 07:33 check in the same instant as the reboot timer, at 07:33:00.60 instead of its usual 07:33:03.6, and the fixed 10-minute retries then landed 0.4 to 0.6 seconds into a runner check every time.
+
+Staging was not wired to the alert channel, so nothing said so. I found it by reading the journal the next day. The fix was to wait up to 60 seconds for the lock, `flock -w 60`, written test first: a test that reproduced Sunday's exact output failed, then passed. To prove it, I then started the reboot by hand on purpose inside a runner check. It waited 1.2 seconds and went through.
+
+A guard that exits at once on most Sundays has proved nothing until the Sunday it has to act, which is the point of [Automation That Usually No-Ops Has Not Proved It Can Act](https://ehnand.com/articles/automation-no-op-rare-paths).
+
+## What this does not claim
+
+Five servers on two Ubuntu LTS releases are a pattern, not a survey. The drop counter read 0 packets on every server where the rule was removed, but that covers only the time the rule was in place, from 30 October. Production's downtime was measured on a single reboot. And the guard fits a single server with its own database: a fleet behind a load balancer has better options, such as rolling one node at a time.
+
+## What to actually do
+
+1. **Measure every server's gap today.** Compare `uname -r` and `uptime -s` with the kernels in `/boot` and the list in `/var/run/reboot-required.pkgs`.
+2. **Answer "are we patched?" from the running kernel.** Compare `/proc/version_signature` with the tracker's "Fixed in" version. Not the apt history, and not a package that has become installable.
+3. **Give the reboot an owner.** A fixed window, run only when `/var/run/reboot-required` exists, chosen from the server's real schedule.
+4. **Make it refuse while work is running, and wait out short locks.** A lock held for two seconds every minute will beat `flock -n` sooner or later.
+5. **Check after the boot.** Confirm the kernel, start what is not enabled at boot, and check health. Run `systemctl is-enabled` on every service you expect back.
+6. **Alert on the outcome, and schedule the mitigation's removal with the mitigation.** "A reboot was needed and did not happen" is the alert that matters. A firewall rule nobody removes outlives its reason.
+
+## The takeaway
+
+Every one of these servers was configured correctly by its defaults, and every one with a gap kept running an old kernel while newer ones sat on its own disk. The installing was automatic. The last step, the one that makes the fix run, belonged to whoever runs the server. On the ones I run, that was me, and I had never given it a time.
+
+> **Installing a kernel is not patching. Patching ends when the server runs the fix, and that step needs an owner, a window and a check.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. The servers here run client systems, so they are described rather than named. I lead [Adam AI](https://ehnand.com/projects/adam-ai) in production. For the deploy side of the same problem, see [A Deploy Can Stop Halfway, So Make the Halfway State Valid](https://ehnand.com/articles/deploy-stops-halfway-make-state-valid). I take remote contract and lead engagements, including the production work a small team has nobody to own, like this reboot. [Get in touch](https://ehnand.com/#contact).*
