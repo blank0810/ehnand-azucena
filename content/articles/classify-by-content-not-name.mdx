@@ -1,0 +1,91 @@
+---
+title: "Classify by What a Thing Is, Not by What It Is Called"
+seoTitle: "PDF Sent as text/plain? Classify Files by Their Bytes"
+date: 2026-11-30
+category: "Engineering Practice & Reliability"
+tags: [mime-types, email, classification, verification, typescript]
+summary: "A supplier's mailer labelled its PDF bills text/plain, and more than 160 files opened as raw text the day a display change believed the label. A name scan found three of six rule files, and a car search missed a make listed under its own name. Why a name selects by what something is called, and the order of trust that fixed each case: the bytes, then the item's own label, then its container's."
+---
+
+On 17 November 2026 a tenant of [Adam AI](https://ehnand.com/projects/adam-ai) reported that their supplier bills opened in our app as unreadable text, while the same files opened fine from the email. The supplier's mailer labels its PDF and Excel bills `text/plain`, and it had done so on every bill since June. We stored the label as sent. That was harmless until a display change on 15 November began opening `text/plain` files in the browser tab as text. From the next day the "Open file" links showed `%PDF-1.5` followed by binary noise.
+
+**A name, a label or a declared type is set by whoever made the item, for their own reasons. A classifier wants a property of the item itself. Key on the property: the bytes first, then the label nearest the item, and the container's label last.**
+
+## Why did a PDF open as raw text?
+
+Because the app trusted the `Content-Type` the sender's mail program declared, and that program was wrong.
+
+The wrong label sat in the database for five months without effect, because until 15 November such files downloaded under their `.pdf` name and opened normally. Extraction was never affected either: it chooses by file name, so it read those bills correctly the whole time. The day a new code path believed the label, every file it had touched changed behaviour at once.
+
+| Files with a text label and no `.txt` or `.md` name | Count |
+|---|---|
+| PDF bills and invoices | 23 |
+| Excel reports and attachments, and rate sheets | 129 |
+| CSV exports and a log file | 11 |
+
+All of them belonged to one tenant, and all of them opened as text from 16 November until the first fix.
+
+## How do you detect a PDF regardless of its MIME type?
+
+Read its first bytes. A well-formed PDF starts with `%PDF-`, whatever the sender calls it.
+
+Two fixes went live on 17 November:
+
+1. **Opening a file:** the app believes a text label only when the name ends in `.txt` or `.md`. A text-labelled `.pdf` opens as `application/pdf`, and anything else downloads as before. This is decided per click, so every stored file was fixed with no data change.
+2. **Storing a file:** intake stores any attachment whose bytes start with `%PDF-` as `application/pdf`, whatever the label.
+
+```ts
+export function attachmentMimeType(declared: string, bytes: Uint8Array): string {
+  const head = new TextDecoder().decode(bytes.subarray(0, 5))
+  return head === "%PDF-" ? "application/pdf" : declared
+}
+```
+
+That is the shape of the second fix, not a copy of it. The first fix still keys on a name, the extension, but it is a second label, set by a different party, and it agreed with the bytes on every affected file in production. The bytes are the only key nobody chose.
+
+## Does a name scan find everything it should?
+
+No. It misses things with innocent names and catches things with suspicious ones, in the same pass.
+
+On 13 November I was moving access rules out of a shared library folder into the service layer, where rules belong in this codebase. The first pass scanned file names added since 12 October for words like `permission`, `allowlist` and `rate-limit`, and flagged 3 of 54 files. The second pass followed git history through renames, which found 69 files, and read each one with the list of files that import it. It found six rule files. The three extra ones had names that hid what they did:
+
+| File | What its name suggests | What it does |
+|---|---|---|
+| `live-lookup.ts` | Wording for a lookup | Sets a rate limit on calls |
+| `shipment-row.ts` | How a row renders | Decides who may see a shipment |
+| `cors.ts` | Transport plumbing | Holds the list of origins allowed to call the endpoint |
+
+And the other direction: `editable-line-fields.ts` sounds like a permission rule and stays in the library, because it is an input check, a list of allowed values.
+
+## Can a site's naming hide what you are searching for?
+
+Yes, when the site files one thing under two names and two things under one.
+
+A client asked me for Shelbys and Mustangs from 2021 onward. The listings site files Shelby as a make of its own, so a Ford search had never returned one. Only 2 Shelby-make cars from 2021 were listed, because most real GT500s are listed as Ford Mustangs. The other direction was worse: most listings with "Shelby" in the title, at 24,000 to 46,000 EUR, were styling packages on cars of about 450 PS. A real GT500 has about 760.
+
+What kept those look-alikes from appearing as 70% bargains was a comparison that already matches on power, within 10%. They were priced against comparable Mustang GTs, which is what they are.
+
+Four days later the same tool found the container version of this. Some listing pages file several different vans on one family page, and the tool had taken the model from the page. 222 cars had never been compared against their real model. Now the car's own title decides the model on those pages.
+
+## What this does not claim
+
+The three cases from 13 November were caught within hours, by a person or a second pass, and the PDF display fault within about a day, so the cost here was small. The 54 and 69 file counts come from scans of different scopes, so not all of that gap is naming. The intake fix's final proof is the next bill from that supplier, which had not arrived when this was written. Excel files keep their wrong label by design, which is harmless now that only `.txt` and `.md` names open as text.
+
+## What to actually do
+
+1. **Sniff the bytes for any type you act on.** `%PDF-` for PDFs, `PK` for zipped Office files.
+2. **Rank your labels.** Bytes beat the item's own name, and the item's own name beats whatever the sender or container declared.
+3. **Pick the key from the item.** What the code does and who imports it, the measured power, the business's actual category.
+4. **When a name is the only key, sample both sides.** Read a few items the name excluded and a few it included.
+5. **Expect a dormant wrong label.** A label that never mattered starts mattering the day new code believes it, so check stored labels before you start trusting them.
+6. **Make the fix per read where you can.** Deciding at open time fixed every stored file without a migration.
+
+## The takeaway
+
+Every one of these names was honest from its author's point of view: a mail program that calls everything text, a developer naming a file after what it renders, a listings site deciding Shelby is a make. The classifier wanted something else each time, and the item itself had it.
+
+> **A name tells you what someone called a thing. Classify by what it is, and read the bytes when they can answer.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead [Adam AI](https://ehnand.com/projects/adam-ai) in production, a TypeScript platform that takes in supplier bills by email. The tenant, the supplier and the client are described rather than named. For a label that gets believed instead of its test, see [A Word That Sounds Like a Criterion Gets Read as One](https://ehnand.com/articles/read-criterion-not-label). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

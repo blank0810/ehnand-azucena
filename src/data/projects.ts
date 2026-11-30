@@ -43,6 +43,12 @@ const RELATED_ARTICLES: Record<string, string[]> = {
     "deploy-stops-halfway-make-state-valid",
     "timeout-every-run-design-nobody-chose",
     "unattended-upgrades-kernel-never-rebooted",
+    "running-service-says-nothing-about-next-start",
+    "read-outlasts-live-source-second-pass",
+    "ai-extraction-label-is-a-guess",
+    "classify-by-content-not-name",
+    "baseline-starting-commit-before-change",
+    "relayed-failure-nearest-label",
   ],
   repsshield: [
     "working-function-proves-only-paths-reached",
@@ -71,6 +77,10 @@ const RELATED_ARTICLES: Record<string, string[]> = {
     "late-penalty-part-paid-bill-base",
     "deploy-stops-halfway-make-state-valid",
     "php-memory-limit-ignored-artisan-test",
+    "running-service-says-nothing-about-next-start",
+    "baseline-starting-commit-before-change",
+    "two-holders-one-name-nearer-answers",
+    "bulk-screens-production-counts",
   ],
   "swiss-energy-platform-suite": [
     "document-matching-strategies",

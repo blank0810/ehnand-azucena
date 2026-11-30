@@ -1,0 +1,79 @@
+---
+title: "A List Built at Test Size Breaks at the Size of One Real Action"
+seoTitle: "Test Bulk Actions at Production Counts, Not Five Rows"
+date: 2026-11-30
+category: "Business Systems & Data Integrity"
+tags: [ui-ux, bulk-actions, notifications, forms, laravel]
+summary: "An admin list checked with two to five rows met 39 models from one lookup, and a per-reading notification made up 78% of all notifications in a billing system's development database. What grows with a batch: the list, what select all reaches, and how many events fire. Why bulk-action screens are checked at the count one real action produces."
+---
+
+On 25 November 2026 I added the first real car makes to the admin page of a car-deals web app I build with a business partner. The page has a "new models" list where an admin adds a make's models to the app's searches. It had been built and walked through with two to five models. My first real lookup, three makes in one go, returned 39 Fiat models, 12 Seat and 32 Peugeot. The group of models the app did not suggest had no tick-all and no search, and later that evening I added 70 models in one go to a list that now scrolled the whole page.
+
+**A list, a select-all box or a notification that is checked with two to five rows is checked at the wrong size. The real unit of work is a batch, so whatever grows with the batch has to be designed and looked at with the count one real action produces.**
+
+## What changes when the real batch arrives?
+
+The list's length, what select all reaches and the events raised per item all grow with the batch, and none of them fails a test:
+
+| What grows with the batch | At test size | At the size of one real action |
+|---|---|---|
+| The list's length | Fits on the screen | Scrolls the page, with no search and no grouping |
+| What "select all" reaches | Everything, because everything is visible | Only the visible page, unless it was designed otherwise |
+| Events raised per item | A few notifications | One notification per item, for every recipient |
+
+Each looks right at the size it was built at. Each fails the first real use, and the person using the screen sees it before any check does.
+
+## How was the admin list rebuilt?
+
+Twice in one evening, and working at full size exposed a second gap.
+
+The first rebuild folded the list into groups with a count per make, added a search once a group has more than 7 models, and put one action bar above it. That was live at 20:22. The second turned the whole admin models page into three tabs of full-width tables with sorting, paging and filter chips, and was pushed at about 22:00.
+
+Working at full size also showed a second gap. Tick-all in the "not suggested" group also ticked models that had been removed on purpose, and 36 models with no matching cars came back at 21:05. A removed item needs its own state that bulk selection skips. Otherwise a tick-all quietly brings it back.
+
+The cause was mine to own. I had the screen checked at two to five rows and never asked what a whole make would put there.
+
+## What should "select all" select on a paginated list?
+
+"Select all" should take everything the current filter matches, never only the rows on screen.
+
+The same evening, the billing office on another installation of the [water billing system](https://ehnand.com/projects/water-billing-system) asked for exactly this. The header checkbox on its uploaded readings screen covered the 25 rows on the current page, and billing a route of more than 1,000 readings meant ticking and processing page after page. A teammate shipped the fix. The design question it answers is the general one: a bulk action that takes the visible page is a bulk action sized for the developer's fixture.
+
+The opposite failure, where a filtered view silently decides what gets submitted, is in [The Submitted Set Is a Property of Your State, Never of Your Viewport](https://ehnand.com/articles/submission-set-not-viewport).
+
+## How can one notification type be 78% of all notifications?
+
+When it fires once per item inside a batch.
+
+The meter readers' phone app for the water billing system syncs one reading per request. The batch upload method exists in the app and is never called. On the server, each upload raised a "readings uploaded" notification to every admin and billing officer. In the development database on 19 September:
+
+| Measure | Value |
+|---|---|
+| "Readings uploaded" share of all notifications | 78% |
+| Of those, rows reading "1 readings uploaded successfully." | over 99% |
+| Of those, unread | about 63% |
+
+The fix groups them per reader per sync session. A session is one reader's uploads with no gap longer than 15 minutes, and the number came from the data: readings within a sync arrive 1 to 2 seconds apart, with a 99th percentile of 24 seconds, while syncs are hours apart. Of 6,851 gaps, only one fell between 10 and 30 minutes. The grouped row keeps a running count and sends one push per session. The sync side of the same app is in [Offline-First Field Data Collection in Laravel](https://ehnand.com/articles/offline-first-laravel).
+
+## What this does not claim
+
+Not that every list needs paging. A handful of plans or a settings page is fine as it is, and the test is what one real action can put there. The select-all request was a teammate's fix. The grouping was written in September, and these figures come from the development database, not from a production count.
+
+## What to actually do
+
+1. **Find the count one real action produces:** a make's models, a route's readings, a day's receipts. Check the screen at that size, in the browser.
+2. **Make "select all" mean everything the filter matches,** and state the count it took and what it left out.
+3. **Group events raised inside a batch** per run or per session, never per item or per page.
+4. **Give removed or hidden items their own state** that bulk selection skips.
+5. **Seed test data at production size.** A fixture of five rows tests a screen nobody will use.
+6. **Measure the notification mix.** If one type is most of the volume, it is probably firing per item.
+
+## The takeaway
+
+None of these screens was wrong at the size it was tested. They were tested at a size nobody works at. The first real batch was the first real test, and the user ran it.
+
+> **Check a bulk screen at the count one real action produces. Five rows test the code, not the screen.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead the [water billing system](https://ehnand.com/projects/water-billing-system), a Laravel platform with a Flutter app for meter readers, and build web products for clients and partners. The partner and the municipalities are described rather than named. I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

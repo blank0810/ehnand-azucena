@@ -1,0 +1,88 @@
+---
+title: "A Read That Takes Longer Than Its Source Holds Still Needs a Second Pass"
+seoTitle: "Blank Rows From a Live Google Sheet? Read It Again"
+date: 2026-11-30
+category: "Business Systems & Data Integrity"
+tags: [google-sheets, concurrency, data-integrity, verification, reconciliation]
+summary: "A comparison against a live Google Sheet and a two-hour read of a listings site each read a source that other writers kept changing, and each first reported the source moving as a finding. Why blank, gone and timed out mean retry, never absent, and the second read that brought a 96,380-row comparison to zero differences."
+---
+
+On 10 November 2026 a proof run for a rebuilt [Adam AI](https://ehnand.com/projects/adam-ai) matching job stopped itself, for the second time in eight hours, with the most alarming result a comparison can give: every row below the header was blank. The rebuild was being checked against the live job's output, a Google Sheet tab of about 6,900 reconciliation rows. Seven minutes later a recheck of the same replay was clean. Nothing was wrong with the rebuild. The live job had cleared the tab to redraw it, and the check had read it in that moment.
+
+**A read that takes time is a set of samples from different moments. Unless the source holds still, the result describes no single state of it. Treat blank, gone and timed out as "read again", never as "absent", and finish with a pass over a fresh index.**
+
+## Why did freezing the inputs not make the comparison stable?
+
+Because only one side was frozen: the Google Sheet tab the replays compared against was live output that kept changing during the read.
+
+The job reconciles supplier bills against estimates for a telecom tenant of [Adam AI](https://ehnand.com/projects/adam-ai), and the rebuild had to match the live job row for row before it could replace it. Live data was no use as a test bed: of 361 live runs, only one had been quiet enough to compare. So the gate was ten replays on a frozen read-only copy of the production inputs, with zero row differences allowed and zero cell differences outside the status cells.
+
+The inputs were frozen. The tab the replays compared against was not. Three of the gate's differences came from that:
+
+| Stop | What the check saw | What had actually happened |
+|---|---|---|
+| 01:27 | One hidden pairing cell differed | An automatic send for one estimate landed between the live tab's draw and the replay's read |
+| 09:17 | Every row below the header blank | The live writer clears the body before rewriting it, and a live run was mid-redraw |
+| First replay | One unexplained log-link cell | A live render wrote that link between the replay's two reads of the tab |
+
+Each difference was real. Each was the live job doing its work after the replay had read its inputs, and each first read as a defect in the rebuild.
+
+## What changed in the check?
+
+Three small changes: retry a blank tab, let the later read win, and treat the pairing key as a status cell.
+
+1. **A blank tab is retried, not reported.** The checker now waits and reads again when a whole region is empty at once.
+2. **The later of two reads wins.** For anything that may be mid-write, the comparison uses its second read of the tab, not the first.
+3. **The pairing key became a status cell.** The gate already ignored status cells, because the live job changes them on its own clock.
+
+After those fixes, the gate's ten counted replays were all clean. Over the 14 frozen replays run in total, 96,380 rows were compared with zero row differences. The rebuild went to production switched off on 10 November and took over from the live job the next afternoon.
+
+This is the same Sheet behaviour behind [Why a Two-Way Google Sheets Sync Deletes What People Type](https://ehnand.com/articles/two-way-google-sheets-sync-overwrites-edits): a tab that is repainted in full is empty for a moment during every repaint, for people and for programs.
+
+## Does a long read of a website go stale while it runs?
+
+Yes. Listings sell during the read, and a page that fails during the read looks like a page with nothing on it.
+
+The same day, for a client looking for a specific kind of used car, I ran a one-off read of about 3,600 car pages on a public listings site. It took about two hours. The search pages were collected first and the car pages after, so the list of cars was two hours old by the time the last page was read. In between:
+
+- **11 cars sold.** Their pages answered `410 Gone`.
+- **One page timed out** with a `504` and was saved as "no data". That record would have dropped a car that existed.
+
+The fix was a follow-up run, and it took about seven minutes. It walked the search pages again, kept only cars still listed, retried every server error, and re-read every page saved as "no data". The result was then filtered against the list read last, not the one read first.
+
+## How do you tell a read that overlapped a write?
+
+By its shape. The failures in both cases looked alike, and none of them was a fact about the source:
+
+| Symptom | What it usually means during a long read |
+|---|---|
+| A whole region empty at once | The writer cleared it to redraw |
+| A change dated between your first and last read | A writer acted mid-read |
+| `410` or `404` on an item you listed earlier | It changed during the read, so confirm against a fresh index |
+| A timeout or `5xx` saved as "nothing here" | A failed read recorded as an empty result |
+| A difference that disappears on a recheck | Timing, not a defect |
+
+Being sure that something is gone takes a second read. One read can only say "not here, at that moment", which is the same discipline as [A System Cannot Report What Fell Out of It](https://ehnand.com/articles/detecting-missing-records-census).
+
+## What this does not claim
+
+Two instances, on one day. Both sources were writable by someone else and neither offered a snapshot: a Sheet read has no transaction, and a public website offers no consistent snapshot. Where the source does offer one, such as a database transaction or a versioned export, use it instead, and none of this is needed.
+
+## What to actually do
+
+1. **Freeze both sides of a comparison**, or treat the live side as moving and design the check around that.
+2. **Retry blanks, gone and timeouts before concluding.** Store "failed to read" separately from "read, nothing found".
+3. **Prefer the later read** for any value that may be mid-write.
+4. **End with a pass over a fresh index.** A list collected at the start is stale at the end, so filter the result against a list read last.
+5. **Name the writers.** Before trusting a comparison, list who else writes to the source and on what schedule.
+6. **Count the cost honestly.** Seven minutes for the second pass over the website and one extra read per replay are cheap next to a false finding that stops a release or drops a real record.
+
+## The takeaway
+
+Each of these reads was correct about some moment and wrong about the source, and each first looked like a finding: a broken rebuild, a missing car. The second read was what told them apart.
+
+> **A long read of a live source mixes moments. Read again before you conclude, and let the last read decide.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead [Adam AI](https://ehnand.com/projects/adam-ai) in production, where the matching job here runs on Trigger.dev and writes to Google Sheets. The tenant and the client are described rather than named. For the earlier rebuild of a matching job and its shadow run, see [Cutting a Matching Job's Cost in Four Phases](https://ehnand.com/articles/shadow-run-before-the-switch). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

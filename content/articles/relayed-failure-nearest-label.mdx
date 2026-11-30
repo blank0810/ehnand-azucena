@@ -1,0 +1,82 @@
+---
+title: "A Relayed Failure Arrives Under the Nearest Label the Relay Has"
+seoTitle: "Exit Code 137 Shown as Timed Out? Read One Layer Down"
+date: 2026-11-30
+category: "Engineering Practice & Reliability"
+tags: [error-handling, observability, debugging, postgresql, reliability]
+summary: "An out-of-memory kill reported as Timed out, a too-large upload shown as Error, an error page read as HTTP 200 success, and a PostgreSQL rounding stored as a clean write. Each failure crossed a layer with a small fixed vocabulary and was filed under its nearest word. How to read one layer down, and how to build a relay that keeps the cause."
+---
+
+On 19 November 2026 at 12:07 UTC the production deploy of [Adam AI](https://ehnand.com/projects/adam-ai) failed, and the alert on my phone said `DEPLOY FAILED: Timed out at build`. Nothing had timed out. The kernel had killed the build at about 6 GB of memory, and the build step had exited with code 137. The deploy runner writes "Timed out at" followed by the step name for any step that gets killed, whatever killed it.
+
+**A failure is named by the last layer that classified it, not by the one that caused it. When a failure arrives in a generic or unlikely category, find the layer that wrote the word and read one layer below it. When you build a layer that relays failures, give an unknown cause a label that carries the original.**
+
+## What does exit code 137 mean?
+
+The process was killed with `SIGKILL`. Exit codes above 128 mean "killed by signal number code minus 128", and 137 minus 128 is 9, which is `SIGKILL`.
+
+On a Linux server the usual sender of an unrequested `SIGKILL` is the kernel's out-of-memory killer, and the kernel log says so:
+
+```bash
+journalctl -k --since "1 hour ago" | grep -i -E "out of memory|oom"
+```
+
+The runner could see that its child had died. It could not see why, so it used the nearest word it had. The alert still prompted the right action, a look at the server. It would have misled anyone who trusted "timed out" and raised the time limit, which would have changed nothing. The same mislabel had already happened once, on 11 November. A container memory limit ends the same way, with exit 137 and no message, as in [Why php -d memory_limit Never Reaches artisan test](https://ehnand.com/articles/php-memory-limit-ignored-artisan-test). Since 27 November the build no longer runs on the production server at all: CI builds each commit, and the server downloads its own commit's build.
+
+## Is this a one-off, or a pattern?
+
+A pattern. In two days, three unrelated projects did the same thing in four places:
+
+| System | What happened | What the reader saw | Who wrote that word |
+|---|---|---|---|
+| Adam AI deploy | The kernel killed the build at about 6 GB, exit 137 | `Timed out at build` | The deploy runner, which says "Timed out" for any killed step |
+| Adam AI review Sheet | An upload failed with `payload_too_large` before any request left our side | `Error` | The Sheet's status column, whose label table had no entry for it |
+| A web fetch in a client app | The site answered with an error page | Status 200, success | The HTTP client library, which reports what HTTP said |
+| An inventory system | PostgreSQL rounded a value to the column's scale | The write succeeded | The database, which rounds and does not complain |
+
+Each relay has a small vocabulary on purpose, because that is what makes a status readable at a glance. Each cause sat outside it: memory, file size, an error page, too many decimals. The nearest bucket won every time. Usually that was the generic one ("Error"), or the commonest cause for that layer: a timeout for a runner, success for a fetch that returned a page.
+
+## Why did the Sheet just say Error?
+
+Because the label table had words only for the failures someone had already seen.
+
+The tenant's staff asked why one push said only `Error`. It had stopped while assembling the request, before anything was sent, because the attached files were too large for the tenant's billing system. That reason existed one layer down in the push record. The fix added a label for it, "Error: files too large" plus the system's name, and it went live on 19 November at 13:17 UTC. The table had been tested, but only for the causes it already named, which is why no test caught this.
+
+## Why is a false success worse than a vague error?
+
+Because nothing prompts a second look. An `Error` makes someone ask, and a 200 with "success" does not.
+
+The fetch case points the other way from the rest. The site sent its error page with a normal status, so the client library reported success. Code that trusted that flag would treat an error page as real content. The fix is to check the page's content for what you expect, never only the status. A false green tends to leave a record that stops the retry, which is the argument of [A False Success Writes a Receipt, and the Receipt Forecloses the Retry](https://ehnand.com/articles/false-success-leaves-a-receipt).
+
+The database case has no label at all. [PostgreSQL's documentation](https://www.postgresql.org/docs/current/datatype-numeric.html) is explicit: if a value has more fractional digits than a `numeric` column's declared scale, "the system will round the value to the specified number of fractional digits." A count that cannot be stored exactly is stored rounded and reported as stored. That system now refuses such a value in code, before the write.
+
+## How do you build a relay that keeps the cause?
+
+Give the unknown its own label, and carry the original through it.
+
+- **A pass-through label for the unknown.** Instead of folding an unknown cause into the nearest known one, label it "unknown" and include the original code or reason: the exit code and signal, the API error type, the first line of the body.
+- **Status codes and exit paths that survive the relay.** Pick an exit code, status code or error shape that the layers in front of you pass through unchanged, and test it through those layers.
+- **Test through the real path.** A local run has fewer relays than production, so it shows the true reason and proves nothing about what the reader will see.
+
+## What this does not claim
+
+Not that relays should stop classifying. A short vocabulary is the point of a status. And not that every generic label hides a different cause: often "timed out" is a timeout. The habit is one look one layer down, not distrust of every label. Four cases in three projects over two days is a pattern, not a measured rate.
+
+## What to actually do
+
+1. **When a failure reads as generic or unlikely, name the layer that wrote the word.** Runner, Sheet, client library, CDN, database.
+2. **Read one layer below before acting:** the kernel log and exit code, the raw response body, the page text, the upstream service's own log.
+3. **Decode exit codes above 128.** Subtract 128 to get the signal; 137 is `SIGKILL`, usually the out-of-memory killer.
+4. **Give every relay you build a pass-through label** that carries the original cause, instead of a longer list of guesses.
+5. **Check content, not only status,** wherever an error can come back with a 200.
+6. **Refuse lossy writes in code.** If a database will round or truncate silently, check the value before the write.
+
+## The takeaway
+
+None of these layers lied. Each one used the best word it had for something it could not see. The word a reader receives is evidence about the relay's vocabulary first and about the failure second.
+
+> **A failure's name comes from the last layer that classified it. Read one layer down before you act on the label.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead [Adam AI](https://ehnand.com/projects/adam-ai) in production. The tenant and the other client systems are described rather than named. For a timeout that really was one, see [A Timeout That Fires Every Run Is a Design Nobody Chose](https://ehnand.com/articles/timeout-every-run-design-nobody-chose). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

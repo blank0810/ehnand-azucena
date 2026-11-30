@@ -1,0 +1,76 @@
+---
+title: "An AI Extraction Label Is a Guess Until a Fact the Model Cannot Invent Confirms It"
+seoTitle: "LLM Invoice Extraction: Gate Labels on Printed Facts"
+date: 2026-11-30
+category: "AI & Automation"
+tags: [llm, document-extraction, verification, reconciliation, automation]
+summary: "An extraction model labelled a supplier's detail sheet an invoice, a blank period was filled from its date, and the sheet reached a tenant's billing system as a second copy of a bill it already held. The fix was not a better prompt. It was a gate on two facts the supplier always prints, checked against every file that supplier ever sent."
+---
+
+On 11 November 2026 a telecom tenant of [Adam AI](https://ehnand.com/projects/adam-ai) reported a bill sitting on the wrong estimate. Their supplier sends each month's bill and a detail sheet in the same email, both for the same amount. Our extraction model had labelled the detail sheet `invoice`. The day before, it had been sent to the tenant's billing system against the October estimate, so the billing system now held the same amount twice, once on September's estimate and once on October's.
+
+**A model's label is a guess about a document. It becomes a wrong action at the first step that treats it as a fact. Put a deterministic gate between the guess and the action, keyed on something the source always states and the model cannot produce.**
+
+## How did a detail sheet become an October bill?
+
+Through three steps, each reasonable on its own: a wrong label, a fallback period, and a partial match that someone ticked.
+
+1. **The label.** Extraction typed the September detail sheet as an invoice. It typed that supplier's voice detail sheets correctly, and two of its SMS ones, June and September, as invoices.
+2. **The fallback.** The detail sheet has no billing period. With no period, the system uses the month of the document date, and the detail sheet is dated 1 October. So it became an October document.
+3. **The match and the tick.** The only October SMS estimate for that supplier took it as a partial match against a larger estimate. Someone ticked it on the review Sheet, and a ticked pair is sent.
+
+The June detail sheet had been caught by an older rule that flags two equal amounts from one supplier in the same period. Its period happened to be right. September's was not, so the same rule never saw two documents in one month.
+
+Nothing here required the model to be badly wrong. It was right about most detail sheets, and the fallback filled a blank in the usual way. A blank period turned into a confident one, which is the failure described in [Unspecified Is Not Neutral, and Every System Means Something Different by It](https://ehnand.com/articles/unspecified-is-not-neutral).
+
+## Why not fix the prompt?
+
+Because a prompt asks the model to be careful, and a gate checks whether it was.
+
+I could have added a line telling the model what this supplier's detail sheets look like. That would lower the error rate on the next file and guarantee nothing. The supplier already prints two facts that tell a bill from a detail sheet with no judgement at all, and the tenant pointed us to one of them: a real bill number always starts with the same prefix. So the fix uses those instead:
+
+| Signal | Bills | Detail sheets |
+|---|---|---|
+| A fixed marker in the file name | never | always |
+| The document number's fixed prefix | always | never |
+
+Before shipping, I checked the rule against every file that supplier had ever sent: 9 of 9 bills carried the prefix, and 4 of 4 detail sheets carried the marker and a plain number. In the tenant's billing system, 21 of 21 billed estimates for that supplier carried the prefix, the only exception being the wrong one.
+
+## Why require both signals?
+
+Because a false exclusion costs more than a false inclusion here, and two signals fail much less often than one.
+
+The gate excludes a file only when the file name marker is present **and** the number lacks the bill prefix. A bill-prefixed number keeps any file a bill, whatever its name. If the supplier renames its files or changes its numbering, the gate stops excluding, and a real bill is never skipped quietly. A gate that skips documents should err toward keeping them.
+
+The test for it failed first, with 2 of 15 cases failing against the old code, and passed 15 of 15 with the gate. It went to production at 7:49 PM. A matching pass at 8:15 PM applied it, and a read-only check at 8:16 PM showed all four detail sheets excluded, all nine bills kept, and the October estimate back to "missing invoice".
+
+## Does a guard help if nobody reads its result?
+
+No. A flag only works where the output is used.
+
+In a car price tool I build for a client, 52 listings on 11 November sat at least 15% under a published market median. On a closer look, 48 of those 52 carried a source label saying the price should be checked. Mistaken prices and fake listings collect under that label, and the top "deal" was a camper conversion priced against a median for plain vans.
+
+The label was already in the data. It only helped once the output put it next to the percentage and the report said plainly that those cars need checking before anyone calls a dealer. A mark that exists but is not shown confirms nothing.
+
+## What this does not claim
+
+Two systems, found on one day. The fix covers one supplier's detail sheets, and other suppliers' documents still depend on the model and the existing rules. Removing a wrong booking from the tenant's billing system is a manual step on their side. Until that happens, our system refuses any further send to that estimate, which also holds back the real bill. That refusal is deliberate, and it has a cost.
+
+## What to actually do
+
+1. **List every step where a model's output sends, shows or acts.** Each one needs a deterministic check in front of it.
+2. **Gate on facts the source prints:** a number format, a file name, a catalogue key, an exact quote from the fetched page.
+3. **Use two signals where a mistake costs money,** and make the gate fail toward keeping the document.
+4. **Check the gate against the source's whole history** before shipping, not against the one bad file.
+5. **Stop on missing input instead of filling it.** A blank period or a blank field should mean "not measured", not a fallback that looks real.
+6. **Show the warning where the decision is made.** A flag that is not on the screen the person acts from is not a gate.
+
+## The takeaway
+
+The model was mostly right, the fallback was ordinary, and the person who ticked the pair saw a partial match on a real estimate. The step that was missing was a check that did not depend on anyone, human or model, guessing correctly.
+
+> **An extraction label is a guess. A supplier's fixed number format is a fact. Let the fact decide what gets sent.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead [Adam AI](https://ehnand.com/projects/adam-ai), a document reconciliation platform, in production. The tenant, its supplier and the car client are described rather than named. For how the matching itself works, see [Document Reconciliation: The Matching Strategies That Actually Work](https://ehnand.com/articles/document-matching-strategies). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

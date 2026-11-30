@@ -1,0 +1,96 @@
+---
+title: "A Running Service Says Nothing About Whether It Would Start Again"
+seoTitle: "systemd Active but Disabled? The Next Reboot Loses It"
+date: 2026-11-30
+category: "Engineering Practice & Reliability"
+tags: [systemd, docker-compose, linux, reliability, deployment]
+summary: "systemctl status, docker ps and a health check report what is running now, and none of them says whether it would come back. A production worker that was active but disabled at boot, a timer that fired every two minutes for code deleted in July, a compose file that could no longer start anything, and the checks that read the next start without a restart."
+---
+
+On 9 November 2026 I read the systemd units on the two servers behind [Adam AI](https://ehnand.com/projects/adam-ai), staging and production. The worker that writes into a tenant's ERP was running on both, and so was the timer that monitors it. Every status read was green. Both units were also `disabled`, which in systemd means they will not start by themselves after a reboot. Production had not been rebooted in months. The first reboot would have stopped the ERP writes, and the monitor that would report it was one of the things that would not come back.
+
+**A running process proves it started once, under whatever was true then. It says nothing about the next start. Read the start path itself before you rely on a restart, because a reboot or a rebuild is otherwise the first test, usually at a moment nobody chose.**
+
+## Does an active systemd service start again after a reboot?
+
+Only if it is also enabled. `active` and `enabled` are two separate facts, and `systemctl status` leads with the first.
+
+| Command | What it answers |
+|---|---|
+| `systemctl is-active <unit>` | Is it running now? |
+| `systemctl is-enabled <unit>` | Will it start by itself at the next boot? |
+
+A unit someone started by hand and never enabled is `active` and `disabled`. Health endpoints, uptime monitors and `docker ps` all read the first row. Nothing reads the second unless you ask, and it decays with no signal at all.
+
+## Why was systemctl enable the wrong fix?
+
+Because something else can hold the worker off on purpose, and systemd cannot see it.
+
+When a deploy fails, the rollback stops the worker through its own control program, and it has to stay stopped until a person approves. If I had simply enabled the unit, the next boot would have brought back a worker that a failed deploy had stopped deliberately. Before making anything start at boot, ask what else can keep it off.
+
+So the fix was a post-boot script, run by a timer two minutes after every boot, planned or not:
+
+1. Wait until the deploy runner is idle on the newest commit.
+2. If a failed deploy holds the worker, leave it off.
+3. Otherwise start the worker, check its health against the current release, then start the monitor.
+4. Alert on WhatsApp if any step fails.
+
+I rehearsed it on staging on 11 November. The server came up at 01:45:39 UTC, the worker started at 01:47:35, its health check passed at 01:47:46 and the monitor started at 01:47:47. Production got the same timer before its first reboot, which I attended on 17 November and describe in [unattended-upgrades Installs the Kernel Fix, and Nothing Reboots Into It](https://ehnand.com/articles/unattended-upgrades-kernel-never-rebooted). The worker came back about two minutes after that boot.
+
+## Can a timer look healthy while doing nothing?
+
+Yes, when its service is skipped by a condition. A skipped run is not a failure, so nothing turns red.
+
+The same survey found a timer for a data import. It fired every two minutes and appeared in `systemctl list-timers` like any live job. The code behind it had been removed on 16 July. Its service runs only if a built file exists, and once that file was gone every run was skipped, cleanly, about 720 times a day.
+
+A survey that lists timers by their last trigger reports this one as live. The question that exposes it is whether the condition passed:
+
+```bash
+systemctl show <unit>.service -p ConditionResult -p ConditionTimestamp
+```
+
+`ConditionResult=no` on a timer you think is doing work is a finding. I believe this one is a leftover and have not confirmed that on production, so it is still there until someone with the history says it can go.
+
+## How does a compose file break while the containers keep running?
+
+Compose reads the file only when you run a `docker compose` command. Containers that already exist do not care.
+
+On the [water billing system](https://ehnand.com/projects/water-billing-system)'s development stack, line 27 of `docker-compose.yml` read `<<: *p`, an uncommitted edit that referred to a YAML anchor nobody had defined. Every `docker compose` command failed with `unknown anchor 'p'`. The containers created before the edit still started under plain `docker start`, so the stack worked, and the fault appeared only when something needed compose. It appeared twice: once when I assumed a restart would use the file, and again the next day when `docker compose stop` failed on the same anchor. On 10 November the file went back to its committed version.
+
+That was a development stack, not production. The shape is the same on a server: a file read only at creation can be wrong for months under containers that keep running.
+
+## How do you check the next start without restarting?
+
+Read the start path directly. Each of these is read-only and takes seconds:
+
+| Thing that runs | Check | Finding |
+|---|---|---|
+| systemd service | `systemctl is-enabled` beside `is-active` | `active` and `disabled` |
+| systemd timer | `systemctl show <unit>.service -p ConditionResult` | `no` on a job you think works |
+| Compose stack | `docker compose config --quiet` | any error at all |
+| Anything with a second off switch | read the hold, such as a failed-deploy marker | a hold that a plain enable would override |
+
+The pattern is that the first fact, what is running, is checked constantly, and the second, what would happen at the next start, is checked by the next start. [A Deploy Can Stop Halfway, So Make the Halfway State Valid](https://ehnand.com/articles/deploy-stops-halfway-make-state-valid) is the same blind spot during a deploy, and [systemd Keeps Your Inline Comment, So Production Mode Can Turn Off](https://ehnand.com/articles/systemd-environmentfile-inline-comment) is a unit file that was only read again when it mattered.
+
+## What this does not claim
+
+Two projects, found on one day, and two of the three items came from one survey. The timer is unconfirmed on production. The compose file was a development stack. The post-boot script was proven on staging and on two production boots, one attended and one started by the weekly timer, not on an unplanned restart. The second production boot also showed a gap: the monitor's first run comes about five minutes after boot, so every reboot briefly raises an alert. Which fix to take is still open.
+
+## What to actually do
+
+1. **Run `systemctl is-enabled` on every unit you expect after a reboot.** `active` with `disabled` is the line to fix first.
+2. **Ask what else can hold a service off** before you enable it. A rollback hold, a maintenance flag or a lock is invisible to systemd.
+3. **For timers, read `ConditionResult`, not the last trigger time.** A skipped run fires on schedule and does nothing.
+4. **Validate compose files with `docker compose config`** in CI or before any restart. Running containers prove nothing about the file.
+5. **Put a post-boot check on the boot, not on a person.** Start what is not enabled, in the right order, and alert if a step fails.
+6. **Make the next reboot a choice.** A planned reboot in a window you picked is the only start you can watch.
+
+## The takeaway
+
+Every check I had read was true and described the present. The worker was running, the timer fired, the containers were up. None of it said what the next start would do, and that is the one start that happens without asking.
+
+> **Running is a fact about the last start. Before you depend on the next one, read the start path: enabled, condition, config, and whatever else can hold it off.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead [Adam AI](https://ehnand.com/projects/adam-ai) and the [water billing system](https://ehnand.com/projects/water-billing-system) in production, and the servers here run client systems, so they are described rather than named. For a job that stays green because it never acts, see [Automation That Usually No-Ops Has Not Proved It Can Act](https://ehnand.com/articles/automation-no-op-rare-paths). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*

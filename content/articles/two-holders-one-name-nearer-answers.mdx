@@ -1,0 +1,74 @@
+---
+title: "When Two Holders Share a Name, the Nearer One Answers"
+seoTitle: "Ping Works, Browser Fails: The PC Answered Itself"
+date: 2026-11-30
+category: "SaaS, Cloud & Security"
+tags: [networking, debugging, windows, defaults, desktop-apps]
+summary: "A cashier PC pinged the billing server in under a millisecond and still could not open it, because the PC held the server's address on its own network card and answered itself. A desktop app asked its upstream project for the newest version and got the upstream's. How to check who answered before debugging the holder you meant."
+---
+
+On 24 November 2026 the cashier's Windows PC in a municipal water office could not open the [water billing system](https://ehnand.com/projects/water-billing-system) by its local name. The system runs on its own server in the same building. We had just added a hosts-file line mapping the system's local name to the server's address. The browser still failed. `ping` to the same name answered at once: `time<1ms TTL=128`. The server is Ubuntu, and Linux answers with a TTL of 64. A reply with 128 is what a Windows machine sends, and the only Windows machine in that conversation was the PC itself.
+
+**When two holders claim the same name, whether an IP address, a folder or an endpoint, the lookup returns the nearer one, and the request never reaches the holder you meant. The answer still arrives, fast and without an error. Before debugging the far side, prove the request got there.**
+
+## Why does ping work when the browser cannot reach the server?
+
+Here the ping never left the PC: its own network card carried the server's address, so the PC answered itself.
+
+`ipconfig` on the cashier PC listed the server's IP as a third address on its own adapter, next to the PC's two real ones. So the PC was the nearest holder of that address and answered every request for it, including its own. The evidence, in the order it settles the question:
+
+| Check | What it showed |
+|---|---|
+| TTL in the ping reply | 128, a Windows default, where the Ubuntu server sends 64 |
+| `ipconfig` on the PC | The server's address on the PC's own adapter |
+| Packet captures on the server, 15:28 to 15:42, by MAC and by IP | No ping and no web traffic from the PC at all |
+| The server's nginx log | No request from that PC |
+
+The fix is to remove that address from the adapter, as an administrator:
+
+```powershell
+netsh interface ipv4 delete address <interface-index> <server-ip>
+```
+
+After that, `ping` to the name must show `TTL=64`. The rule for the office is now written down: never put the server's address on an office PC's card. The hosts line already resolves the name, and it resolves it without claiming the address.
+
+## How do you tell which machine answered a ping?
+
+Read the reply's own markers before you suspect the far side:
+
+- **TTL.** Windows starts at 128, Linux and macOS at 64. A reply in under a millisecond with the wrong starting TTL is the local machine.
+- **A capture on the far side.** If the server never saw the packet, no amount of server debugging will help.
+- **The far side's own log.** A web server that logged nothing from that client never received the request.
+
+The same checks apply to anything with a name: a version number that is not yours, a path the process actually opened, a hostname that resolves to something unexpected.
+
+## Can a default create a second holder?
+
+Yes. A fork keeps its upstream's endpoints until someone changes them.
+
+The same day, a Windows tester ran the desktop AI app I build on a fork of an open-source agent client, and its update check had the same shape as the cashier PC.
+
+"Check now" asked the upstream project's server for the newest version, not ours. That server answered correctly, with its own newest version. The app then looked for that version on our download site and reported "Cannot find channel latest.yml". The tell was a version number that was not ours. From the next release the app reads its own `latest.yml` and checks only that. A default that points somewhere you do not own is a claim on something shared, which is the argument of [A Config Value That Points Outside Your Repo Is a Dated Claim](https://ehnand.com/articles/config-pointing-outside-your-repo).
+
+## What this does not claim
+
+The cashier PC fix needs someone at the PC, and it had not been confirmed when this was written. What was confirmed is where the requests went. Two cases from one day make a pattern, not a rate.
+
+## What to actually do
+
+1. **Check who answered before debugging who you meant.** TTL, a capture on the far side, the far side's log, the owner of a returned version.
+2. **Never give a client the server's address.** Resolve the name with DNS or a hosts line, which points at the holder without becoming one.
+3. **Audit a fork's inherited defaults:** update endpoints, data folders, telemetry and sign-in URLs. Each one is still the upstream's until you change it.
+4. **Give your app its own endpoints.** An upstream default answers for the upstream, correctly and about the wrong product.
+5. **Write the rule down where machines are set up.** The office's setup notes now say never to put the server's address on a PC.
+6. **Treat a fast, error-free answer as unproven.** Speed is what the nearer holder gives you.
+
+## The takeaway
+
+In both cases the request was answered well, by the wrong holder. The PC answered its own ping perfectly, and the upstream server returned its own version correctly. The failure was in who got asked, and nothing in the answer said so unless you read its markers.
+
+> **A name with two holders resolves to the nearer one. Check who answered before you debug the one you meant.**
+
+---
+
+*I'm Ehnand Azucena, full stack and lead developer. I lead the [water billing system](https://ehnand.com/projects/water-billing-system), which runs on each municipality's own server, and I build a desktop AI app on open-source parts. Client sites and machines are described rather than named. For defaults that decide behaviour nobody chose, see [Unspecified Is Not Neutral, and Every System Means Something Different by It](https://ehnand.com/articles/unspecified-is-not-neutral). I take remote contract and lead engagements. [Get in touch](https://ehnand.com/#contact).*
